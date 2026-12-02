@@ -996,13 +996,13 @@ function renderAvance(app){
   const areaDe=g=>/blanco/i.test(g||"")?AREA_LB:AREA_EN;
   const ases=(vendSrc.vendedores||[]).filter(v=>(v.gext+v.seguro)>0&&!esJefe(v.nombre)).map(v=>{const it=metaDeAsesor(v.id,v.nombre);if(it)usadas.add(it);return {nombre:nombreCorto(fixNombre(v.nombre)),gext:v.gext,seguro:v.seguro,meta:it?it.meta:0,area:areaDe(it&&it.grupo)};});
   MA.items.forEach(it=>{if(!usadas.has(it)){const t=_tok(it.asesor);const ros=ASESORES.find(r=>calzaNombre(r.nombre,it.asesor));ases.push({nombre:ros?ros.nombre:fixNombre((t[1]?t[1][0].toUpperCase()+t[1].slice(1):"")+" "+(t[0]?t[0][0].toUpperCase()+t[0].slice(1):"")),gext:0,seguro:0,meta:it.meta,area:areaDe(it.grupo)});}});
-  const calc=a=>{a.tot=a.gext+a.seguro;a.pct=a.meta?Math.round(a.tot/a.meta*1000)/10:null;a.falta=a.meta?Math.max(0,a.meta-a.tot):null;a.proy=(mi&&mi.diasTrans>0)?Math.round(a.tot/mi.diasTrans*mi.diasTot):null;a.pctProy=(a.meta&&a.proy!=null)?Math.round(a.proy/a.meta*1000)/10:null;return a;};
+  const calc=a=>{a.tot=a.gext+a.seguro;a.pct=a.meta?Math.round(a.tot/a.meta*1000)/10:null;a.falta=a.meta?Math.max(0,a.meta-a.tot):null;a.cuota=(a.meta&&mi)?Math.round(a.falta/Math.max(1,mi.diasRest)):null;return a;};
   ases.forEach(calc);ases.sort((a,b)=>((b.pct??-1)-(a.pct??-1))||(b.tot-a.tot));
-  const filaAse=(a,cls)=>{const es=a.pct!=null?estado(a.pct):"";const esP=a.pctProy!=null?estado(a.pctProy):"";
-    return `<tr class="${cls}"><td>${esc(a.nombre)}</td><td>${CLP(a.gext)}</td><td>${CLP(a.seguro)}</td><td><b>${CLP(a.tot)}</b></td><td class="sep">${a.meta?CLP(a.meta):'—'}</td><td class="pct${es}">${a.pct!=null?'<span class="sem '+es+'"></span>'+a.pct+'%':'—'}</td><td>${a.falta!=null?CLP(a.falta):'—'}</td><td class="pct${esP}">${a.proy!=null?CLP(a.proy)+(a.pctProy!=null?' · '+a.pctProy+'%':''):'—'}</td></tr>`;};
+  const filaAse=(a,cls)=>{const es=a.pct!=null?estado(a.pct):"";
+    return `<tr class="${cls}"><td>${esc(a.nombre)}</td><td>${CLP(a.gext)}</td><td>${CLP(a.seguro)}</td><td><b>${CLP(a.tot)}</b></td><td class="sep">${a.meta?CLP(a.meta):'—'}</td><td class="pct${es}">${a.pct!=null?'<span class="sem '+es+'"></span>'+a.pct+'%':'—'}</td><td>${a.falta!=null?CLP(a.falta):'—'}</td><td>${a.cuota!=null?(a.falta>0?'<b>'+CLP(a.cuota)+'</b>':'✓ cumplida'):'—'}</td></tr>`;};
   const tablaArea=area=>{const l=ases.filter(a=>a.area===area);if(!l.length)return "";const lab=area===AREA_LB?"ELECTRO BLANCO":"ELECTRO NEGRO";
     const t=calc({nombre:"TOTAL "+lab,gext:l.reduce((s,a)=>s+a.gext,0),seguro:l.reduce((s,a)=>s+a.seguro,0),meta:l.reduce((s,a)=>s+(a.meta||0),0)});
-    return `<h3>${lab}</h3><div class="rep-wrap"><table><thead><tr><th>Asesor</th><th>Garantía</th><th>Seguro</th><th>Total</th><th class="sep">Meta</th><th>Cumpl.</th><th>Falta</th><th>Proy. cierre</th></tr></thead><tbody>${l.map(a=>filaAse(a,"asesor")).join("")}${filaAse(t,"total")}</tbody></table></div>`;};
+    return `<h3>${lab}</h3><div class="rep-wrap"><table><thead><tr><th>Asesor</th><th>Garantía</th><th>Seguro</th><th>Total</th><th class="sep">Meta</th><th>Cumpl.</th><th>Falta</th><th>Cuota diaria</th></tr></thead><tbody>${l.map(a=>filaAse(a,"asesor")).join("")}${filaAse(t,"total")}</tbody></table></div>`;};
   const asesHtml=ases.length?tablaArea(AREA_EN)+tablaArea(AREA_LB):`<p class="center muted" style="padding:16px">Sin desglose por asesor</p>`;
   app.innerHTML=`
   <div class="card"><div class="row" style="align-items:center"><h2 style="flex:1">Avance del mes</h2><span class="chip acc">${mi?mi.diasRest+' días restantes':'configura el mes en ⚙️'}</span></div>
@@ -1017,7 +1017,7 @@ function renderAvance(app){
   <div class="card"><h2>Por área · departamento</h2><div class="rep-wrap" style="margin-top:10px"><table><thead><tr><th>Área / Depto</th><th>Garantía</th><th>Seguro</th><th>Meta</th><th>Cumpl.</th><th>Falta</th></tr></thead>
     <tbody>${rows}<tr class="total"><td>TOTAL TIENDA</td><td>${CLP(TG)}</td><td>${CLP(TS)}</td><td>${CLP(metaT)}</td><td class="pct${esMes}">${metaT?pctMes+'%':'—'}</td><td>${CLP(faltaT)}</td></tr></tbody></table></div></div>
   <div class="card"><h2>Garantía · detalle por asesor y metas</h2>
-    <p class="tiny" style="margin:4px 0 0">Meta del período ${esc(MA.periodo||'')} · cumplimiento sobre Total (garantía + seguro) · proyectado al cierre del mes comercial.</p>
+    <p class="tiny" style="margin:4px 0 0">Meta del período ${esc(MA.periodo||'')} · cumplimiento sobre Total (garantía + seguro) · cuota diaria = falta ÷ días restantes del mes comercial${mi?' ('+mi.diasRest+')':''}.</p>
     ${asesHtml}</div>`
   +npsCardsHtml();
   bindNpsFiltros(app);
