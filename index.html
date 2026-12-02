@@ -488,6 +488,35 @@ async function parseNpsAsesores(buf){await ensureXLSX();const wb=XLSX.read(buf,{
     out.push({fecha:(clean(row[iF]).split(" ")[0]||""),vendedor:nombreCorto(vend),jefe:nombreCorto(clean(row[iJ])),depto:clean(row[iD]),nps:npsv===""?null:num(npsv),razon:clean(row[iR])});}
   return out;}
 function npsClase(n){return n>=9?"g":n>=7?"y":"r";}
+// Metas de garantía por asesor (período comercial). Se reemplazan subiendo el Excel de metas en ⚙️ Config.
+const METAS_ASESOR_DEF={periodo:"30/11–20/12",items:[
+  ["Duran Sebastian Andres","Negro",3493355],["Estrada Tamara Estefani","Negro",3220971],["Gonzalez Yesenia Nicole","Negro",3493355],
+  ["Guerra Jasson Alejandro","Negro",2900943],["Guillen Karen Del Valle","Negro",2560462],["Landeros Giovanni Enrique","Negro",2747041],
+  ["Mendez Christopher Marcelo","Negro",2900943],["Moris Joaquin Alonso","Negro",2628559],["Parra Gelen Alanis","Negro",2560462],
+  ["Sobarzo Cristian Andres","Negro",3493355],["Soto Sebastian Francisco","Negro",2560462],["Taico Kevin Nicolas","Negro",2560462],
+  ["Pilar Enrique Gabriel Eduardo","Apple",2000000],["Pinto Matias Benjamin","Apple",1000000],
+  ["Arriagada Marcela Ignacia","Blanco",1262130],["Mendoza Yujemary Robersi","Blanco",1352282],["Meza Mariela Elizabeth","Blanco",1442434],
+  ["Oropeza Luis David","Blanco",1352282],["Valenzuela Fernanda Jesus","Blanco",1540913],
+  ["Bravo Claudia Renata","Blanco marca",540913],["Catalan Andrea Denisse","Blanco marca",540913],["Ferrer Ambar Soffi","Blanco marca",540913],
+  ["Inostroza Ignacio Andres","Blanco marca",1352282]
+].map(([asesor,grupo,meta])=>({asesor,grupo,meta}))};
+function metasAsesor(){const m=Store.config&&Store.config.metasAsesor;return (m&&m.items&&m.items.length)?m:METAS_ASESOR_DEF;}
+const _tok=s=>norm(s).split(/[^a-z]+/).filter(Boolean);
+// ¿El nombre corto (p.ej. "Sebastian Duran" o "Nicole Gonzalez") calza con el nombre completo de la meta?
+function calzaNombre(corto,completo){const a=_tok(corto),b=new Set(_tok(completo));return a.length>=2&&a.every(t=>b.has(t));}
+// Busca la meta de un asesor por código (vía roster) o por nombre
+function metaDeAsesor(codigo,nombre){const items=metasAsesor().items;
+  const ros=codigo?ASESORES.find(x=>x.codigo===clean(codigo)):null;const corto=ros?ros.nombre:nombreCorto(fixNombre(nombre||""));
+  let it=items.find(x=>calzaNombre(corto,x.asesor));
+  if(!it&&nombre){const tn=_tok(nombre);it=items.find(x=>{const tx=_tok(x.asesor);return tx[0]&&tn.includes(tx[0])&&tx.slice(1).some(t=>tn.includes(t));});}
+  return it||null;}
+// Lee el Excel de metas por asesor (columnas "Asesor", "Grupo", "Meta garantía …")
+function parseMetasAsesorWb(wb){const ws=wb.Sheets[wb.SheetNames[0]];const rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:""});
+  const h=(rows[0]||[]).map(x=>norm(String(x)));const iA=h.findIndex(x=>x.startsWith("asesor")),iG=h.findIndex(x=>x.startsWith("grupo")),iM=h.findIndex(x=>x.includes("meta"));
+  if(iA<0||iM<0)return null;const hdr=String((rows[0]||[])[iM]||"");const per=(hdr.match(/\d{1,2}\/\d{1,2}\s*[–-]\s*\d{1,2}\/\d{1,2}/)||[""])[0];
+  const items=rows.slice(1).map(r=>({asesor:clean(String(r[iA]||"")),grupo:iG>=0?clean(String(r[iG]||"")):"",meta:typeof r[iM]==="number"?r[iM]:num(String(r[iM]))}))
+    .filter(x=>x.asesor&&!/^total/i.test(x.asesor)&&x.meta>0);
+  return {periodo:per,items};}
 function nombrePorCodigo(cod){cod=clean(cod);const a=ASESORES.find(x=>x.codigo===cod);return a?a.nombre:"";}
 const ATTACH_CATS=["COMPUTACION","TELEFONIA","VIDEOJUEGOS"];
 function parseAttach(text){const doc=new DOMParser().parseFromString(text,"text/html");const rows=[...doc.querySelectorAll("tr")];const out=[];
@@ -962,8 +991,15 @@ function renderAvance(app){
   const pctMes=metaT?Math.round(avT/metaT*1000)/10:0;const esMes=estado(pctMes);
   const proy=(mi&&mi.diasTrans>0)?Math.round(avT/mi.diasTrans*mi.diasTot):0;
   const pctProy=metaT?Math.round(proy/metaT*1000)/10:0;
-  const ases=(vendSrc.vendedores||[]).filter(v=>(v.gext+v.seguro)>0&&!esJefe(v.nombre)).sort((a,b)=>(b.gext+b.seguro)-(a.gext+a.seguro));
-  const asesRows=ases.length?ases.map(v=>`<tr class="asesor"><td>${esc(nombreCorto(v.nombre))}</td><td>${CLP(v.gext)}</td><td>${CLP(v.seguro)}</td><td>${CLP(v.gext+v.seguro)}</td></tr>`).join(""):`<tr><td colspan="4" class="center muted" style="padding:16px">Sin desglose por asesor</td></tr>`;
+  // Detalle por asesor + meta del período, cumplimiento, falta y proyectado al cierre
+  const MA=metasAsesor();const usadas=new Set();
+  const ases=(vendSrc.vendedores||[]).filter(v=>(v.gext+v.seguro)>0&&!esJefe(v.nombre)).map(v=>{const it=metaDeAsesor(v.id,v.nombre);if(it)usadas.add(it);return {nombre:nombreCorto(fixNombre(v.nombre)),gext:v.gext,seguro:v.seguro,meta:it?it.meta:0};});
+  MA.items.forEach(it=>{if(!usadas.has(it)){const t=_tok(it.asesor);const ros=ASESORES.find(r=>calzaNombre(r.nombre,it.asesor));ases.push({nombre:ros?ros.nombre:fixNombre((t[1]?t[1][0].toUpperCase()+t[1].slice(1):"")+" "+(t[0]?t[0][0].toUpperCase()+t[0].slice(1):"")),gext:0,seguro:0,meta:it.meta});}});
+  ases.forEach(a=>{a.tot=a.gext+a.seguro;a.pct=a.meta?Math.round(a.tot/a.meta*1000)/10:null;a.falta=a.meta?Math.max(0,a.meta-a.tot):null;a.proy=(mi&&mi.diasTrans>0)?Math.round(a.tot/mi.diasTrans*mi.diasTot):null;a.pctProy=(a.meta&&a.proy!=null)?Math.round(a.proy/a.meta*1000)/10:null;});
+  ases.sort((a,b)=>((b.pct??-1)-(a.pct??-1))||(b.tot-a.tot));
+  const asesRows=ases.length?ases.map(a=>{const es=a.pct!=null?estado(a.pct):"";const esP=a.pctProy!=null?estado(a.pctProy):"";
+      return `<tr class="asesor"><td>${esc(a.nombre)}</td><td>${CLP(a.gext)}</td><td>${CLP(a.seguro)}</td><td><b>${CLP(a.tot)}</b></td><td class="sep">${a.meta?CLP(a.meta):'—'}</td><td class="pct${es}">${a.pct!=null?'<span class="sem '+es+'"></span>'+a.pct+'%':'—'}</td><td>${a.falta!=null?CLP(a.falta):'—'}</td><td class="pct${esP}">${a.proy!=null?CLP(a.proy)+(a.pctProy!=null?' · '+a.pctProy+'%':''):'—'}</td></tr>`;}).join("")
+    :`<tr><td colspan="8" class="center muted" style="padding:16px">Sin desglose por asesor</td></tr>`;
   app.innerHTML=`
   <div class="card"><div class="row" style="align-items:center"><h2 style="flex:1">Avance del mes</h2><span class="chip acc">${mi?mi.diasRest+' días restantes':'configura el mes en ⚙️'}</span></div>
     ${mi?`<p class="sub">Mes comercial ${esc(mi.inicio)} → ${esc(mi.fin)} · van ${mi.diasTrans}/${mi.diasTot} días.</p>`:'<p class="sub">Configura el mes comercial en ⚙️ para el proyectado y la meta diaria.</p>'}
@@ -976,7 +1012,9 @@ function renderAvance(app){
     <p class="tiny" style="margin-top:8px">Falta <b>${CLP(faltaT)}</b> para el plan · meta diaria <b>${CLP(mdT)}</b>.</p></div>
   <div class="card"><h2>Por área · departamento</h2><div class="rep-wrap" style="margin-top:10px"><table><thead><tr><th>Área / Depto</th><th>Garantía</th><th>Seguro</th><th>Meta</th><th>Cumpl.</th><th>Falta</th></tr></thead>
     <tbody>${rows}<tr class="total"><td>TOTAL TIENDA</td><td>${CLP(TG)}</td><td>${CLP(TS)}</td><td>${CLP(metaT)}</td><td class="pct${esMes}">${metaT?pctMes+'%':'—'}</td><td>${CLP(faltaT)}</td></tr></tbody></table></div></div>
-  <div class="card"><details><summary style="cursor:pointer;font-weight:700">Garantía · detalle por asesor</summary><div class="rep-wrap" style="margin-top:10px"><table><thead><tr><th>Asesor</th><th>Garantía</th><th>Seguro</th><th>Total</th></tr></thead><tbody>${asesRows}</tbody></table></div></details></div>`
+  <div class="card"><details><summary style="cursor:pointer;font-weight:700">Garantía · detalle por asesor y metas</summary>
+    <p class="tiny" style="margin:8px 0 0">Meta del período ${esc(MA.periodo||'')} · cumplimiento sobre Total (garantía + seguro) · proyectado al cierre del mes comercial.</p>
+    <div class="rep-wrap" style="margin-top:8px"><table><thead><tr><th>Asesor</th><th>Garantía</th><th>Seguro</th><th>Total</th><th class="sep">Meta</th><th>Cumpl.</th><th>Falta</th><th>Proy. cierre</th></tr></thead><tbody>${asesRows}</tbody></table></div></details></div>`
   +npsCardsHtml();
   bindNpsFiltros(app);
 }
@@ -998,7 +1036,8 @@ function renderConfig(app){const c=Store.config;const admin=Store.isAdmin();cons
     <label>Fecha del avance</label><input type="date" id="avFecha" value="${todayStr()}">
     <label class="btn secondary" style="cursor:pointer;margin-top:10px">📄 Elegir archivo(s) (.html)<input id="avFile" type="file" accept=".html,.htm,.txt" multiple class="hidden"></label>
     <div id="avStatus"></div><div id="avPrev"></div><div id="avList" style="margin-top:12px"></div></div>
-  <div class="card"><h2>Reportes (NPS · Attach · Planes) <span class="chip acc">Beta</span></h2><p class="sub">Sube HTML/XLS: NPS depto, ranking asesor, respuestas (.xlsx), Ranking Attach, Venta Planes. Se detectan solos.</p>
+  <div class="card"><h2>Reportes (NPS · Attach · Planes) <span class="chip acc">Beta</span></h2><p class="sub">Sube HTML/XLS: NPS depto, ranking asesor, respuestas (.xlsx), Ranking Attach, Venta Planes y <b>Metas por asesor (.xlsx)</b>. Se detectan solos.</p>
+    <p class="tiny">Metas por asesor vigentes: <b>${esc(metasAsesor().periodo||'—')}</b> · ${metasAsesor().items.length} asesores.</p>
     <label class="btn secondary" style="cursor:pointer">📊 Elegir archivo(s)<input id="npsFile" type="file" accept=".xls,.xlsx,.html,.htm" multiple class="hidden"></label>
     <div style="margin-top:10px"><label>Meta Planes (unidades, este mes)</label><input id="cMetaPlanes" inputmode="numeric" value="${esc(c.metaPlanes||'')}" placeholder="329"></div>
     <label style="margin-top:10px">Meta Attach por categoría (%)</label>
@@ -1059,7 +1098,10 @@ function renderConfig(app){const c=Store.config;const admin=Store.isAdmin();cons
   $("#npsFile").onchange=async e=>{const files=[...e.target.files];if(!files.length)return;const st=$("#npsStatus");st.innerHTML=`<div class="ocr-note">Procesando ${files.length} archivo(s)…</div>`;
     const obj=Object.assign({deptos:[],asesores:[],rankAse:[],attach:[],attachCat:[],planes:null},Store.npsCache||{});const hecho=[];
     try{for(const f of files){const sig=await f.slice(0,8).text();
-        if(/^PK/.test(sig)||/\.xlsx$/i.test(f.name)){const buf=await f.arrayBuffer();obj.asesores=await parseNpsAsesores(buf);hecho.push("Encuestas "+obj.asesores.length);continue;}
+        if(/^PK/.test(sig)||/\.xlsx$/i.test(f.name)){const buf=await f.arrayBuffer();await ensureXLSX();
+          const ma=parseMetasAsesorWb(XLSX.read(buf,{type:"array"}));
+          if(ma&&ma.items.length){c.metasAsesor=ma;await Store.saveConfig(c);hecho.push("Metas por asesor "+ma.items.length+(ma.periodo?" ("+ma.periodo+")":""));continue;}
+          obj.asesores=await parseNpsAsesores(buf);hecho.push("Encuestas "+obj.asesores.length);continue;}
         const txt=await f.text();const low=txt.toLowerCase();
         if(low.includes("boletas elegibles")){obj.attach=parseAttach(txt);hecho.push("Attach asesor "+obj.attach.length);}
         else if(low.includes("kpi cantidad")&&low.includes("total elegibles")&&!low.includes("vendedor")){obj.attachCat=parseAttachCat(txt);hecho.push("Attach depto "+obj.attachCat.length);}
